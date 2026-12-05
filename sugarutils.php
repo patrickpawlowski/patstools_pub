@@ -397,6 +397,7 @@ class sugarutils {
             'gm' => array('label' => 'Generate Message', 'method' => 'generateMessage', 'section' => 'Message / Workflow Helpers'),
             'flf' => array('label' => 'Find Large Files', 'method' => 'findLargeFiles', 'section' => 'File / Package Helpers'),
             'cu' => array('label' => 'Check Uploads', 'method' => 'checkUploads', 'section' => 'File / Package Helpers'),
+            'untar' => array('label' => 'Extract documents archive and record time', 'method' => 'extractDocumentsArchive', 'section' => 'File / Package Helpers'),
             'ps' => array('label' => 'Package Scan', 'method' => 'packageScan', 'section' => 'File / Package Helpers'),
             'adt' => array('label' => 'Archive Document Templates', 'method' => 'archiveDocumentTemplates', 'section' => 'File / Package Helpers'),
 
@@ -508,6 +509,152 @@ class sugarutils {
         $this->echoc("This command may change data, modify files, remove files, or make the Sugar instance unusable until follow-up work is completed.\n", 'bad');
         return $this->askYes("Type 'yes' to continue.");
     }
+    private function extractDocumentsArchive() {
+        $Archive = trim($this->ask('Documents archive path (blank to cancel): '));
+        if ($Archive === '') return;
+        if (!is_file($Archive) || !is_readable($Archive)) {
+            $this->echoc("Archive is not a readable file.\n", 'red');
+            return;
+        }
+        $Python = trim((string) shell_exec('command -v python3'));
+        if ($Python === '') {
+            $this->echoc("untar requires Python 3. Nothing extracted; use the manual process on this host.\n", 'red');
+            return;
+        }
+        passthru(escapeshellarg($Python) . ' -c ' . escapeshellarg($this->documentsExtractorSource())
+            . ' ' . escapeshellarg(realpath($Archive)) . ' ' . escapeshellarg(realpath(getcwd())), $Code);
+        if ($Code !== 0) $this->echoc("Extraction did not complete. Files may be partially restored; review cloud_support/untar.log before retrying.\n", 'red');
+        $this->ShowMenu = false;
+    }
+
+    private function documentsExtractorSource() {
+        return <<<'PYTHON'
+import datetime
+import fcntl
+import gzip
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tarfile
+import tempfile
+import time
+
+archive, root = sys.argv[1:]
+os.chdir(root)
+
+def directory(path):
+    if not os.path.lexists(path):
+        os.mkdir(path, 0o700)
+    if not stat.S_ISDIR(os.lstat(path).st_mode):
+        raise ValueError('Not a real directory (symlinks are not allowed): ' + path)
+
+def parts_for(member):
+    name = member.name
+    if name.startswith('./'):
+        name = name[2:]
+    parts = name.rstrip('/').split('/')
+    if parts[0] != 'upload' or any(p in ('', '.', '..') for p in parts):
+        raise ValueError('Entry is outside the upload layout: ' + repr(member.name))
+    if not (member.isdir() or member.isfile()) or member.issparse():
+        raise ValueError('Unsupported entry (only regular files/directories allowed): ' + repr(member.name))
+    if member.isfile() and len(parts) < 2:
+        raise ValueError('File cannot replace the upload directory')
+    return parts
+
+count = 0
+started = None
+log = None
+try:
+    directory('cloud_support')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    log = os.fdopen(os.open('cloud_support/untar.log', flags, 0o600), 'a')
+    if not stat.S_ISREG(os.fstat(log.fileno()).st_mode):
+        raise ValueError('Log must be a regular file')
+    fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    pattern = r'.+_cloud_\d{4}_\d{2}_\d{2}T\d{2}_\d{2}\+00_00_v\d+\.\d+\.\d+_docs\.tar\.gz'
+    known = re.fullmatch(pattern, os.path.basename(archive)) is not None
+    print('Archive: ' + archive)
+    print('Destination: ' + os.path.join(root, 'upload'))
+    print('Inspecting up to 10 regular files (a layout sample, not a full validation):', flush=True)
+    sample = 0
+    layout = True
+    with tarfile.open(archive, 'r|gz') as tar:
+        for member in tar:
+            print('  ' + repr(member.name))
+            try:
+                parts_for(member)
+            except ValueError:
+                layout = False
+            if member.isfile():
+                sample += 1
+            if sample >= 10 or not layout:
+                break
+    if not known or not layout or not sample:
+        print('Automatic extraction unavailable: unfamiliar filename/layout or no regular files.')
+        print('Inspect the archive manually and locate its upload folder. No files extracted.')
+        sys.exit(0)
+    print('Existing regular files with matching names will be REPLACED. Other files remain untouched.')
+    print('Links and paths outside upload are rejected throughout extraction; the archive is retained.')
+    print('Do not run other document restores or change upload paths during extraction.')
+    if input('Type EXTRACT to proceed: ').strip() != 'EXTRACT':
+        print('Cancelled; nothing extracted.')
+        sys.exit(0)
+    started = time.monotonic()
+    def record(result):
+        log.write(json.dumps({'At': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            'Archive': archive, 'Result': result, 'Files': count,
+            'Minutes': round((time.monotonic() - started) / 60, 3)}) + '\n')
+        log.flush()
+    record('started')
+    # Stream through the complete archive; never use tar extraction's path/link handling.
+    with gzip.open(archive, 'rb') as compressed:
+        with tarfile.open(fileobj=compressed, mode='r|') as tar:
+            for member in tar:
+                parts = parts_for(member)
+                parent = root
+                for part in (parts if member.isdir() else parts[:-1]):
+                    parent = os.path.join(parent, part)
+                    directory(parent)
+                if member.isdir():
+                    continue
+                target = os.path.join(parent, parts[-1])
+                if os.path.realpath(target) == os.path.realpath(archive):
+                    raise ValueError('Refusing to overwrite the source archive')
+                if os.path.lexists(target) and not stat.S_ISREG(os.lstat(target).st_mode):
+                    raise ValueError('Refusing to replace non-regular destination: ' + target)
+                fd, temporary = tempfile.mkstemp(prefix='.untar-', dir=parent)
+                try:
+                    with os.fdopen(fd, 'wb') as output, tar.extractfile(member) as source:
+                        shutil.copyfileobj(source, output, 1024 * 1024)
+                        if output.tell() != member.size:
+                            raise ValueError('Incomplete file: ' + member.name)
+                    os.replace(temporary, target)
+                finally:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
+                count += 1
+                if count % 1000 == 0:
+                    print(str(count) + ' files extracted', flush=True)
+        # Consume the gzip trailer too so truncation/CRC errors are reported.
+        while compressed.read(1024 * 1024):
+            pass
+    record('complete')
+    print('Completed: {} files, {:.2f} minutes. Log: cloud_support/untar.log'.format(count, (time.monotonic() - started) / 60))
+    print('Archive retained. Verify the documents before deleting it.')
+except (Exception, KeyboardInterrupt) as error:
+    if started is not None and log is not None:
+        record('FAILED: ' + str(error))
+    print('Stopped: ' + str(error), file=sys.stderr)
+    sys.exit(1)
+finally:
+    if log is not None:
+        log.close()
+PYTHON;
+    }
+
     private function runSugarExplorer() {
         if (!defined('sugarEntry')){
             define('sugarEntry', true);
