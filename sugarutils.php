@@ -509,8 +509,9 @@ class sugarutils {
         $this->echoc("This command may change data, modify files, remove files, or make the Sugar instance unusable until follow-up work is completed.\n", 'bad');
         return $this->askYes("Type 'yes' to continue.");
     }
-    private function extractDocumentsArchive() {
-        $Archive = trim($this->ask('Documents archive path (blank to cancel): '));
+    private function extractDocumentsArchive($Command) {
+        $Archive = $this->getCommandArgument($Command);
+        if ($Archive === '') $Archive = trim($this->ask('Documents archive path (blank to cancel): '));
         if ($Archive === '') return;
         if (!is_file($Archive) || !is_readable($Archive)) {
             $this->echoc("Archive is not a readable file.\n", 'red');
