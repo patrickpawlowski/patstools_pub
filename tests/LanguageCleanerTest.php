@@ -20,11 +20,29 @@ try {
     file_put_contents($source . '/en_us.a.php', '<?php $app_strings["hello"]="old"; $app_list_strings["choices"]=["a"=>"First"];');
     file_put_contents($source . '/en_us.b.php', '<?php $app_strings["hello"]="new"; $app_list_strings["choices"]["b"]="Second";');
     file_put_contents($compiled . '/en_us.lang.ext.php', '<?php $app_strings["stale"]="stale";');
+    $mapping = '<?php $extensionOrderMap = [];';
+    file_put_contents($source . '/ar_SAorderMapping.php', $mapping);
+    file_put_contents($source . '/en_usorderMapping.php', $mapping);
+    symlink($source . '/en_us.a.php', $source . '/fr_FRorderMapping.php');
+    try {
+        runLanguageCleaner($root, $rebuild);
+        throw new RuntimeException('Expected symlink rejection');
+    } catch (RuntimeException $error) {
+        checkCleaner(str_contains($error->getMessage(), 'Unexpected source entry fr_FRorderMapping.php'), 'Mapping symlinks must be rejected');
+        checkCleaner($rebuilds === 0, 'Preflight must not rebuild');
+    }
+    unlink($source . '/fr_FRorderMapping.php');
     runLanguageCleaner($root, $rebuild);
     checkCleaner($rebuilds === 2, 'Must rebuild before and after');
     checkCleaner(count(glob($source . '/*.php')) === 1, 'Must consolidate');
     checkCleaner(count(glob($root . '/Language_*.zip')) === 1, 'Must retain zip');
     checkCleaner(count(glob($source . '.original_*')) === 1, 'Must retain originals');
+    $original = glob($source . '.original_*')[0];
+    checkCleaner(file_get_contents($original . '/ar_SAorderMapping.php') === $mapping, 'Must retain mapping in originals');
+    $archive = glob($root . '/Language_*.zip')[0];
+    $backedUpMapping = shell_exec('unzip -p ' . escapeshellarg($archive) . ' custom/Extension/application/Ext/Language/ar_SAorderMapping.php');
+    checkCleaner($backedUpMapping === $mapping, 'Must back up mapping');
+    checkCleaner(!file_exists($source . '/ar_SA.lang.php'), 'Mapping alone must not create a language');
     checkCleaner(languageCleanerValues($compiled . '/en_us.lang.ext.php') === [['hello'=>'new'], ['choices'=>['a'=>'First','b'=>'Second']]], 'Effective values must survive');
     $calls = 0;
     try {

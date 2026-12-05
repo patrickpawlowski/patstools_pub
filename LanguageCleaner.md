@@ -8,7 +8,7 @@ first and keep other repair/customization processes stopped during the run.
 ## Publishing
 
 Commit the cleaner, sugarutils changes and tests to patstools_pub. Create and push
-the tag `language-cleaner-20261123.150000` at that tested commit before distributing
+the tag `language-cleaner-20261205.150000` at that tested commit before distributing
 the updated sugarutils. Its downloader uses that tag and an embedded SHA-256;
 a missing tag, download failure or mismatched checksum prevents execution.
 No release/tag has been published automatically.
@@ -47,6 +47,9 @@ through Sugar's supported repair workflow. Do not unpack the original files on
 top of consolidated files. Retained backups require intentional later cleanup.
 
 Unexpected source files/directories/symlinks stop cleanup for manual review.
+Regular `<locale>orderMapping.php` files are Sugar merge-order metadata, not language
+sources. They remain available to the initial rebuild and are retained in the ZIP
+and original directory. The final rebuild regenerates maps for consolidated sources.
 Language PHP executes in the Sugar environment; only use this on trusted instance
 customizations. Fixtures test file safety and effective values, not the actual
 host's shadowy wrapper or Sugar runtime. Verify on a clone before production.

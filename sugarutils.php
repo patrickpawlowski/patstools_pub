@@ -541,8 +541,8 @@ class sugarutils {
     }
 
     private function cleanLanguageExtensions() {
-        $Version = '20261123.150000';
-        $Hash = 'cedc9579011fcdcf8df6671359fcb63db0567039884e7248beb493a1b05b3b59';
+        $Version = '20261205.150000';
+        $Hash = 'b7ab11373a08bb3a0d868c7bc472442e004b0f843a84f883e10d4ee22fd96b77';
         $URL = 'https://raw.githubusercontent.com/patrickpawlowski/patstools_pub/refs/tags/language-cleaner-' . $Version . '/sugarappliststringscleaner.php';
         $Root = realpath(getcwd());
         $Directory = $Root . '/cloud_support/language-cleaner-' . bin2hex(random_bytes(6));

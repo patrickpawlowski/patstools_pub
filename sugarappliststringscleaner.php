@@ -4,7 +4,7 @@
  * Usage: shadowy /absolute/path/sugarappliststringscleaner.php /absolute/instance/root
  * Never runs database repair or changes the Health Check threshold.
  */
-const LANGUAGE_CLEANER_VERSION = '20261123.150000';
+const LANGUAGE_CLEANER_VERSION = '20261205.150000';
 
 function languageCleanerValues(string $path): array
 {
@@ -36,8 +36,12 @@ function runLanguageCleaner(string $root, callable $rebuild): void
     $languages = [];
     foreach (scandir($source) as $name) {
         if ($name === '.' || $name === '..') continue;
-        if (!is_file("{$source}/{$name}") || is_link("{$source}/{$name}")
-            || !preg_match('/^([a-z]{2,3}_[a-z]{2})\..*php$/iD', $name, $match)) {
+        if (!is_file("{$source}/{$name}") || is_link("{$source}/{$name}")) {
+            throw new RuntimeException("Unexpected source entry {$name}; review it before cleanup.");
+        }
+        // Sugar reads these merge-order maps during rebuild; they are not language sources.
+        if (preg_match('/^[a-zA-Z]{2,3}_[a-zA-Z]{2}orderMapping\.php$/D', $name)) continue;
+        if (!preg_match('/^([a-z]{2,3}_[a-z]{2})\..*php$/iD', $name, $match)) {
             throw new RuntimeException("Unexpected source entry {$name}; review it before cleanup.");
         }
         $languages[$match[1]] = true;
