@@ -397,6 +397,7 @@ class sugarutils {
             'gm' => array('label' => 'Generate Message', 'method' => 'generateMessage', 'section' => 'Message / Workflow Helpers'),
             'flf' => array('label' => 'Find Large Files', 'method' => 'findLargeFiles', 'section' => 'File / Package Helpers'),
             'cu' => array('label' => 'Check Uploads', 'method' => 'checkUploads', 'section' => 'File / Package Helpers'),
+            'cna' => array('label' => 'Check Note attachments (cna daily for daily counts)', 'method' => 'checkNoteAttachments', 'section' => 'File / Package Helpers'),
             'untar' => array('label' => 'Extract documents archive and record time', 'method' => 'extractDocumentsArchive', 'section' => 'File / Package Helpers'),
             'ps' => array('label' => 'Package Scan', 'method' => 'packageScan', 'section' => 'File / Package Helpers'),
             'adt' => array('label' => 'Archive Document Templates', 'method' => 'archiveDocumentTemplates', 'section' => 'File / Package Helpers'),
@@ -1894,6 +1895,119 @@ WHERE parent_id IS NOT NULL
         $this->ShowMenu = false;
     }
     
+    private function checkNoteAttachments($Command = '') {
+        $this->ShowMenu = false;
+        $Parts = preg_split('/\s+/', trim($Command));
+        if (count($Parts) > 2 || !in_array($Parts[1] ?? '', ['', 'daily'], true)) {
+            $this->echoc("Usage: cna [daily]\n", 'yellow');
+            return;
+        }
+        $Daily = ($Parts[1] ?? '') === 'daily';
+        $Directory = null;
+        $Handles = [];
+        try {
+            if (!$this->PDO instanceof PDO) throw new RuntimeException('Database connection is unavailable.');
+            $UploadPath = (string) ($this->SugarConfig['upload_dir'] ?? 'upload');
+            if (strpos($UploadPath, '://') !== false) throw new RuntimeException('This check requires a local upload directory, not remote storage.');
+            $this->echoc("Checking active Notes against local files in {$UploadPath}.\n", 'label');
+            $this->echoc("Dates are Notes.date_entered, not file modification times. Local existence only; not a content-integrity check.\nRun while uploads/restores are idle. External attachment storage is not checked.\n", 'data');
+            $Present = self::noteAttachmentInventory($UploadPath);
+            $this->echoc(count($Present) . " distinct file basenames inventoried. Reading Notes...\n", 'data');
+            $Statement = $this->PDO->query("SELECT id, name, filename, date_entered, parent_type, parent_id FROM notes WHERE deleted = 0 AND filename IS NOT NULL AND TRIM(filename) <> '' ORDER BY date_entered, id");
+            if ($Statement === false) throw new RuntimeException('Unable to read attachment Notes.');
+            $Directory = sys_get_temp_dir() . '/sugarutils-note-attachments-' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(4));
+            if (!mkdir($Directory, 0700)) throw new RuntimeException('Unable to create private report directory.');
+            foreach (['missing.tsv', 'summary.tsv', 'context.txt'] as $File) {
+                $Handle = fopen($Directory . '/' . $File, 'x');
+                if ($Handle === false) throw new RuntimeException('Unable to create report: ' . $File);
+                $Handles[$File] = $Handle;
+                if (!chmod($Directory . '/' . $File, 0600)) throw new RuntimeException('Unable to protect report permissions.');
+            }
+            $Rows = (function () use ($Statement) {
+                while (($Row = $Statement->fetch(PDO::FETCH_ASSOC)) !== false) yield $Row;
+                if ($Statement->errorCode() !== '00000') throw new RuntimeException('Reading Notes failed; report is incomplete.');
+            })();
+            $Summary = self::compareNoteAttachments($Present, $Rows, $Handles['missing.tsv'], $Daily);
+            self::writeAttachmentReportRow($Handles['summary.tsv'], [$Daily ? 'Day' : 'Month', 'Attachments', 'Present', 'Missing']);
+            $Total = [0, 0, 0];
+            foreach ($Summary as $Period => $Counts) {
+                self::writeAttachmentReportRow($Handles['summary.tsv'], array_merge([$Period], $Counts));
+                foreach ($Counts as $Index => $Count) $Total[$Index] += $Count;
+            }
+            self::writeAttachmentReportRow($Handles['summary.tsv'], array_merge(['Total'], $Total));
+            $Context = 'Generated UTC: ' . gmdate('c') . "\nInstance: " . ($this->InstanceInfo['INSTANCE'] ?? gethostname())
+                . "\nUpload directory: " . realpath($UploadPath)
+                . "\nActive Notes with nonempty filenames; matched by Note ID to regular-file basename recursively."
+                . "\nDates: Notes.date_entered as stored in the database; no timezone conversion."
+                . "\nLocal existence only. Zero-byte files count as present. No remote storage or content-integrity validation."
+                . "\nNot an atomic snapshot; rerun while uploads and restores are idle.\n";
+            if (fwrite($Handles['context.txt'], $Context) !== strlen($Context)) throw new RuntimeException('Unable to write report context.');
+            foreach ($Handles as $Handle) if (!fflush($Handle)) throw new RuntimeException('Unable to flush report to disk.');
+            printf("%-12s %12s %12s %12s\n", $Daily ? 'Day' : 'Month', 'Attachments', 'Present', 'Missing');
+            foreach ($Summary as $Period => $Counts) printf("%-12s %12d %12d %12d\n", $Period, ...$Counts);
+            printf("%-12s %12d %12d %12d\n", 'Total', ...$Total);
+            $this->echoc("Reports: {$Directory}\n", 'data');
+            $this->echoc("missing.tsv contains Note ID, filename, creation date, name and parent record. No database records or upload files changed.\n", 'data');
+        } catch (Throwable $Error) {
+            $this->echoc('Note attachment check failed: ' . $Error->getMessage() . "\n", 'red');
+            if ($Directory && is_dir($Directory)) {
+                foreach ($Handles as $Handle) fclose($Handle);
+                $Handles = [];
+                foreach (['missing.tsv', 'summary.tsv', 'context.txt'] as $File) {
+                    if (is_file($Directory . '/' . $File)) unlink($Directory . '/' . $File);
+                }
+                rmdir($Directory);
+            }
+        } finally {
+            foreach ($Handles as $Handle) fclose($Handle);
+        }
+    }
+
+    private static function noteAttachmentInventory(string $Path): array {
+        $Root = realpath($Path);
+        if ($Root === false || !is_dir($Root)) throw new RuntimeException('Upload directory does not exist.');
+        $Pending = [$Root];
+        $Present = [];
+        while ($Pending) {
+            $Directory = array_pop($Pending);
+            if (!is_readable($Directory) || !is_executable($Directory)) throw new RuntimeException('Cannot inspect upload directory: ' . $Directory);
+            $Entries = scandir($Directory);
+            if ($Entries === false) throw new RuntimeException('Cannot list upload directory: ' . $Directory);
+            foreach ($Entries as $Name) {
+                if ($Name === '.' || $Name === '..') continue;
+                $Entry = $Directory . '/' . $Name;
+                if (is_link($Entry)) throw new RuntimeException('Upload tree contains a symbolic link; review it before checking: ' . $Entry);
+                if (is_dir($Entry)) $Pending[] = $Entry;
+                elseif (is_file($Entry)) $Present[$Name] = true;
+                else throw new RuntimeException('Cannot classify upload entry (it may have changed during the scan): ' . $Entry);
+            }
+        }
+        return $Present;
+    }
+
+    private static function writeAttachmentReportRow($Handle, array $Row): void {
+        if (fputcsv($Handle, $Row, "\t", '"', '') === false) throw new RuntimeException('Unable to write attachment report (check free disk space).');
+    }
+
+    private static function compareNoteAttachments(array $Present, iterable $Rows, $Missing, bool $Daily): array {
+        self::writeAttachmentReportRow($Missing, ['NoteID', 'Filename', 'DateEntered', 'Name', 'ParentType', 'ParentID']);
+        $Summary = [];
+        foreach ($Rows as $Row) {
+            $Date = (string) ($Row['date_entered'] ?? '');
+            $Period = preg_match('/^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?: |$)/', $Date)
+                ? substr($Date, 0, $Daily ? 10 : 7) : 'Unknown';
+            if (!isset($Summary[$Period])) $Summary[$Period] = [0, 0, 0];
+            $Summary[$Period][0]++;
+            if (isset($Present[$Row['id']])) $Summary[$Period][1]++;
+            else {
+                $Summary[$Period][2]++;
+                self::writeAttachmentReportRow($Missing, [$Row['id'], $Row['filename'], $Date, $Row['name'], $Row['parent_type'], $Row['parent_id']]);
+            }
+        }
+        ksort($Summary);
+        return $Summary;
+    }
+
     private function archiveDocumentTemplates() {
         $this->echoc("Archiving Document Templates . . .\n", 'label');
         $SQL = "SELECT id FROM document_templates WHERE deleted = 0;";
