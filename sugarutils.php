@@ -1530,22 +1530,27 @@ ORDER BY data_length + index_length DESC, table_name";
             return;
         }
 
-        $this->ensureCloudSupportFolder();
+        $LogPath = $this->chooseWatchSQLLog();
+        if ($LogPath === null) {
+            $this->ShowMenu = false;
+            return;
+        }
         $this->echoc("Using the {$this->ReadOnlyConnectionName} database connection.\n", 'label');
+        $this->echoc("Log file: {$LogPath}\n", 'label');
 
         while (true) {
             $this->echoc($SQL . PHP_EOL, 'magenta');
             $Result = $ReadOnlyPDO->query($SQL);
             $Rows = $Result->fetchAll(PDO::FETCH_ASSOC);
-            file_put_contents('./cloud_support/watch_sql.log', date("Y-m-d H:i:s e") . " | " . $this->InstanceInfo['INSTANCE'] . " | " . gethostname(), FILE_APPEND);
-            file_put_contents('./cloud_support/watch_sql.log', json_encode($Rows, JSON_PRETTY_PRINT), FILE_APPEND);
-            file_put_contents('./cloud_support/watch_sql.log', PHP_EOL, FILE_APPEND);
+            file_put_contents($LogPath, date("Y-m-d H:i:s e") . " | " . $this->InstanceInfo['INSTANCE'] . " | " . gethostname(), FILE_APPEND);
+            file_put_contents($LogPath, json_encode($Rows, JSON_PRETTY_PRINT), FILE_APPEND);
+            file_put_contents($LogPath, PHP_EOL, FILE_APPEND);
             Utils::print_t($Rows);
             if ($SQL2) {
                 $this->echoc($SQL2 . PHP_EOL, 'magenta');
                 $Result2 = $ReadOnlyPDO->query($SQL2);
                 $Rows2 = $Result2->fetchAll(PDO::FETCH_ASSOC);
-                file_put_contents('./cloud_support/watch_sql.log', json_encode($Rows2, JSON_PRETTY_PRINT), FILE_APPEND);
+                file_put_contents($LogPath, json_encode($Rows2, JSON_PRETTY_PRINT), FILE_APPEND);
                 Utils::print_t($Rows2);
             }
 
@@ -1554,6 +1559,25 @@ ORDER BY data_length + index_length DESC, table_name";
             $this->echoc("Waiting {$Interval} seconds\n", 'label');
             sleep($Interval);
         }
+    }
+
+    private function chooseWatchSQLLog(): ?string {
+        $Path = trim((string) $this->ask('Log filename [./cloud_support/watch_sql.log]: '));
+        if ($Path === '') {
+            $this->ensureCloudSupportFolder();
+            $Path = './cloud_support/watch_sql.log';
+        }
+        if (strpos($Path, '://') !== false || strpos($Path, "\0") !== false) {
+            $this->echoc("Please use a local filename or path for the log.\n", 'red');
+            return null;
+        }
+        $Handle = @fopen($Path, 'ab');
+        if ($Handle === false) {
+            $this->echoc("Cannot append to log file: {$Path}. Check the directory and permissions.\n", 'red');
+            return null;
+        }
+        fclose($Handle);
+        return $Path;
     }
 
     private function isReadOnlyWatchQuery(string $SQL): bool {
