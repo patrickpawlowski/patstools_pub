@@ -214,6 +214,7 @@ class sugarutils {
         $this->displayInfo();
         $this->displayWarnings();
         $this->displayForkedCoreModuleStatus();
+        $this->displayForkedMetadataManagerStatus();
         $this->displayGitDirectoryStatus();
         $this->StartupSummaryShown = true;
     }
@@ -315,6 +316,14 @@ class sugarutils {
         );
         foreach ($ForkedModules as $Module) {
             $this->echoc("    - {$Module}\n", 'red');
+        }
+    }
+
+    private function displayForkedMetadataManagerStatus() {
+        $Root = rtrim((string) ($this->InstanceInfo['SHADOW'] ?? getcwd()), '/');
+        $Path = 'include/MetaDataManager/MetaDataManager.php';
+        if ($Root !== '' && is_file($Root . '/' . $Path)) {
+            $this->echoc("Forked metadata manager found.\n{$Path}\n", 'red');
         }
     }
 
