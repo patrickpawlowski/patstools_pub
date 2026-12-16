@@ -388,7 +388,7 @@ class sugarutils {
             'qrr' => array('label' => 'Quick Repair and Rebuild', 'method' => 'runQuickRepairandRebuild', 'section' => 'Maintenance / Repairs'),
             'rdis' => array('label' => 'Run Data Integrity Scripts', 'method' => 'runDataIntegrityScripts', 'section' => 'Maintenance / Repairs'),
             'pm' => array('label' => 'Parse Manifest', 'method' => 'parseManifest', 'section' => 'Maintenance / Repairs'),
-            'suh' => array('label' => 'Show Upgrade History', 'method' => 'showUpgradeHistory', 'section' => 'Maintenance / Repairs'),
+            'suh' => array('label' => 'Show Upgrade History [name contains]', 'method' => 'showUpgradeHistoryCommand', 'section' => 'Maintenance / Repairs'),
             'ci' => array('label' => 'Check Imports', 'method' => 'checkImports', 'section' => 'Maintenance / Repairs'),
             'wt' => array('label' => "What's this", 'method' => 'whatsThis', 'section' => 'Maintenance / Repairs'),
             'bft' => array('label' => 'Brute Force Troubleshooting', 'method' => 'runBruteForceTroubleshooting', 'section' => 'Troubleshooting', 'dangerous' => true),
@@ -2299,16 +2299,26 @@ WHERE parent_id IS NOT NULL
         $this->ShowMenu = false;
     }
 
-    private function showUpgradeHistory($ShowDeleted = false) {
-        if ($ShowDeleted) {
-            $SQL = 'SELECT type, name, version, status, enabled, date_entered, date_modified FROM upgrade_history ORDER BY date_modified;';
-        } else {
-            $SQL = 'SELECT type, name, version, status, enabled, date_entered, date_modified FROM upgrade_history WHERE NOT deleted ORDER BY date_modified;';
+    private function showUpgradeHistoryCommand($Command) {
+        // The old dispatcher passed the nonempty command as ShowDeleted; retain that output.
+        $this->showUpgradeHistory(true, $this->getCommandArgument($Command));
+    }
+
+    private function showUpgradeHistory($ShowDeleted = false, string $NameFilter = '') {
+        $Where = $ShowDeleted ? array() : array('NOT deleted');
+        $Params = array();
+        if ($NameFilter !== '') {
+            $Where[] = 'name LIKE :NameFilter';
+            $Params[':NameFilter'] = '%' . $NameFilter . '%';
         }
+        $SQL = 'SELECT type, name, version, status, enabled, date_entered, date_modified FROM upgrade_history'
+                . ($Where ? ' WHERE ' . implode(' AND ', $Where) : '') . ' ORDER BY date_modified;';
         $this->echoc("{$SQL}\n\n", 'command');
+        if ($NameFilter !== '') $this->echoc("Name contains: {$NameFilter}\n\n", 'label');
         $Results = array();
-        
-        foreach ($this->PDO->query($SQL, PDO::FETCH_ASSOC) as $Row) {
+        $Statement = $this->PDO->prepare($SQL);
+        $Statement->execute($Params);
+        foreach ($Statement->fetchAll(PDO::FETCH_ASSOC) as $Row) {
             $Results[] = $Row;
         }
         Utils::print_t($Results);
