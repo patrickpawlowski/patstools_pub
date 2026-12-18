@@ -33,7 +33,7 @@
 class sugarutils {
 
     // Update this literal whenever this script changes; do not derive it from filemtime.
-    const BUILD_TIMESTAMP = '2026-12-18 11:59:33 UTC';
+    const BUILD_TIMESTAMP = '2026-12-18 13:14:22 UTC';
 
     private $Menu = "sc = Search Custom Folder\nsu = Search Upgrades\nsd = StartDiscovery\ngm = Generate Message\nlu = List Users\nflf = Find Large Files\nq = Quit";
     private $Defaults = array("Recipients", "AccountName", "InstanceNames", "Issues", "Files", "LinkToHelpArticle", "PackageDate", "PackageName", "PackageAuthor", "PackageManifestDetails", "Sender");
@@ -3531,14 +3531,16 @@ WHERE parent_id IS NOT NULL
     }
 
     private function buildSugarutilsPrompt() {
-        $AccountName = $this->terminalPromptValue($this->Subscription['account_name'] ?? 'Unknown Account');
         $InstanceName = $this->terminalPromptValue(
-            $this->InstanceInfo['GROUP'] ?? $this->InstanceInfo['INSTANCE'] ?? 'Unknown Instance'
+            $this->InstanceInfo['INSTANCE'] ?? $this->InstanceInfo['GROUP'] ?? 'Unknown Instance'
         );
+        $InstanceName = explode('.', $InstanceName)[0];
+        $Folder = $this->terminalPromptValue(basename(getcwd()));
+        if (getcwd() === getenv('HOME')) $Folder = '~';
         $ContextColor = "\001\033[36;1m\002";
         $SugarutilsColor = "\001\033[35;1m\002";
         $ResetColor = "\001\033[0m\002";
-        return "{$ContextColor}{$AccountName}->{$InstanceName}{$ResetColor}: "
+        return date('Y-m-d H:i') . " {$ContextColor}[{$InstanceName} {$Folder}]{$ResetColor} "
             . "{$SugarutilsColor}sugarutils{$ResetColor} > ";
     }
 

@@ -61,3 +61,16 @@ durations are not automatically sent to Wheelhouse.
 Publish/deploy the updated `sugarutils.php` through the existing distribution
 process, then download a fresh sugarutils on the instance before testing.
 Local regression tests: `python3 tests/DocumentsExtractorTest.py`.
+# Session prompt and launcher
+
+Source `sugarutils-shell.bash` in Bash to define the `sugarutils` command.
+On its first successful instance lookup, it sets the current shell prompt to
+`YYYY-MM-DD HH:MM [instance folder]$`. A non-exported shell variable prevents
+repeat lookups. Failed lookups are retried on the next launch. No profile files
+are changed. Each launch downloads and runs a fresh copy of sugarutils; failed
+downloads do not run a stale copy. The downloaded temporary script is removed
+when PHP exits. Source this helper only once per shell session; then use
+`sugarutils` instead of the old download-and-run command.
+
+The PHP command's own prompt also shows the date/time, short instance name and
+folder. PHP cannot change its parent shell prompt without the sourced helper.
