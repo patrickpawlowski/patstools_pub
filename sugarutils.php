@@ -32,6 +32,9 @@
 
 class sugarutils {
 
+    // Update this literal whenever this script changes; do not derive it from filemtime.
+    const BUILD_TIMESTAMP = '2026-12-18 11:59:33 UTC';
+
     private $Menu = "sc = Search Custom Folder\nsu = Search Upgrades\nsd = StartDiscovery\ngm = Generate Message\nlu = List Users\nflf = Find Large Files\nq = Quit";
     private $Defaults = array("Recipients", "AccountName", "InstanceNames", "Issues", "Files", "LinkToHelpArticle", "PackageDate", "PackageName", "PackageAuthor", "PackageManifestDetails", "Sender");
     private $Details = array();
@@ -363,6 +366,7 @@ class sugarutils {
 
     private function initCommandRegistry() {
         $this->Commands = array(
+            'v' => array('label' => 'Version', 'method' => 'showBuildVersion', 'hidden' => true),
             'sc' => array('label' => 'Search custom Folder', 'method' => 'searchCustomFolder', 'section' => 'Search'),
             'sdl' => array('label' => 'Search Dropdown List', 'method' => 'searchDropdownLists', 'section' => 'Search'),
             'sp' => array('label' => 'Search Package Source', 'method' => 'searchPackageSource', 'section' => 'Search'),
@@ -439,6 +443,11 @@ class sugarutils {
             $this->ShowMenu = true;
             $this->dispatchCommand($Command);
         }
+    }
+
+    private function showBuildVersion() {
+        $this->echoc(self::BUILD_TIMESTAMP . PHP_EOL, 'data');
+        $this->ShowMenu = false;
     }
 
     private function displayCommandMenu($LabelWidth, $CommandWidth, $TotalWidth) {
