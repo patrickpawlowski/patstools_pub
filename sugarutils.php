@@ -1938,6 +1938,8 @@ WHERE parent_id IS NOT NULL
         $Daily = ($Parts[1] ?? '') === 'daily';
         $Directory = null;
         $Handles = [];
+        $Statement = null;
+        $Connection = null;
         try {
             if (!$this->PDO instanceof PDO) throw new RuntimeException('Database connection is unavailable.');
             $UploadPath = (string) ($this->SugarConfig['upload_dir'] ?? 'upload');
@@ -1946,7 +1948,9 @@ WHERE parent_id IS NOT NULL
             $this->echoc("Dates are Notes.date_entered, not file modification times. Local existence only; not a content-integrity check.\nRun while uploads/restores are idle. External attachment storage is not checked.\n", 'data');
             $Present = self::noteAttachmentInventory($UploadPath);
             $this->echoc(count($Present) . " distinct file basenames inventoried. Reading Notes...\n", 'data');
-            $Statement = $this->PDO->query("SELECT id, name, filename, date_entered, parent_type, parent_id FROM notes WHERE deleted = 0 AND filename IS NOT NULL AND TRIM(filename) <> '' ORDER BY date_entered, id");
+            // The interactive connection may have timed out during a large upload scan.
+            $Connection = $this->noteAttachmentConnection();
+            $Statement = $Connection->query("SELECT id, name, filename, date_entered, parent_type, parent_id FROM notes WHERE deleted = 0 AND filename IS NOT NULL AND TRIM(filename) <> ''");
             if ($Statement === false) throw new RuntimeException('Unable to read attachment Notes.');
             $Directory = sys_get_temp_dir() . '/sugarutils-note-attachments-' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(4));
             if (!mkdir($Directory, 0700)) throw new RuntimeException('Unable to create private report directory.');
@@ -1972,6 +1976,7 @@ WHERE parent_id IS NOT NULL
                 . "\nUpload directory: " . realpath($UploadPath)
                 . "\nActive Notes with nonempty filenames; matched by Note ID to regular-file basename recursively."
                 . "\nDates: Notes.date_entered as stored in the database; no timezone conversion."
+                . "\nMissing rows are streamed in database order; summary periods are sorted."
                 . "\nLocal existence only. Zero-byte files count as present. No remote storage or content-integrity validation."
                 . "\nNot an atomic snapshot; rerun while uploads and restores are idle.\n";
             if (fwrite($Handles['context.txt'], $Context) !== strlen($Context)) throw new RuntimeException('Unable to write report context.');
@@ -1992,8 +1997,21 @@ WHERE parent_id IS NOT NULL
                 rmdir($Directory);
             }
         } finally {
+            $Statement = null;
+            $Connection = null;
             foreach ($Handles as $Handle) fclose($Handle);
         }
+    }
+
+    private function noteAttachmentConnection(): PDO {
+        $Config = $this->SugarConfig['dbconfig'];
+        $Port = !empty($Config['db_port']) ? ';port=' . $Config['db_port'] : '';
+        return new PDO(
+            "mysql:host={$Config['db_host_name']};dbname={$Config['db_name']}{$Port};charset=utf8mb4",
+            $Config['db_user_name'],
+            $Config['db_password'],
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false]
+        );
     }
 
     private static function noteAttachmentInventory(string $Path): array {
@@ -2004,7 +2022,7 @@ WHERE parent_id IS NOT NULL
         while ($Pending) {
             $Directory = array_pop($Pending);
             if (!is_readable($Directory) || !is_executable($Directory)) throw new RuntimeException('Cannot inspect upload directory: ' . $Directory);
-            $Entries = scandir($Directory);
+            $Entries = scandir($Directory, SCANDIR_SORT_NONE);
             if ($Entries === false) throw new RuntimeException('Cannot list upload directory: ' . $Directory);
             foreach ($Entries as $Name) {
                 if ($Name === '.' || $Name === '..') continue;

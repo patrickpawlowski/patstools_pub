@@ -10,10 +10,12 @@ eval('class NoteAttachmentsHarness {
     public $InstanceInfo = ["INSTANCE" => "test-instance"];
     public $ShowMenu = false;
     public $output = "";
+    public $connections = 0;
+    private function noteAttachmentConnection(): PDO { $this->connections++; return $this->PDO; }
     public function echoc($text, $color) { $this->output .= $text; }
     public function run($command = "cna") { $this->output = ""; ob_start(); try { $this->checkNoteAttachments($command); } finally { $this->output .= ob_get_clean(); } }
     public static function inventory($path) { return self::noteAttachmentInventory($path); }
-' . substr($source, $start, $end - $start) . '}');
+' . str_replace('private function noteAttachmentConnection()', 'private function unusedProductionConnection()', substr($source, $start, $end - $start)) . '}');
 
 function check($condition, $message) { if (!$condition) throw new RuntimeException($message); }
 function removeTree($path) {
@@ -56,20 +58,24 @@ try {
     ] as [$id, $date, $filename, $deleted]) $insert->execute([$id, 'Note', $filename, $date, 'Opportunities', 'parent-id', $deleted]);
     $test = new NoteAttachmentsHarness(); $test->PDO = $db;
     $test->run(); $reports[] = $first = report($test);
+    check($test->connections === 1, 'Check must obtain a fresh connection after inventory');
     check(tsv($first . '/summary.tsv') === [
         ['Month', 'Attachments', 'Present', 'Missing'], ['2026-07', '3', '1', '2'],
         ['2026-12', '1', '1', '0'], ['Unknown', '1', '0', '1'], ['Total', '5', '2', '3'],
     ], 'Monthly counts incorrect');
     $missing = tsv($first . '/missing.tsv');
     check(count($missing) === 4, 'Missing report size incorrect');
-    check($missing[2][1] === "COL\tunit\n2711.pdf", 'TSV escaping lost filename');
+    $byID = array_column(array_slice($missing, 1), null, 0);
+    check($byID['missing-july'][1] === "COL\tunit\n2711.pdf", 'TSV escaping lost filename');
     check((fileperms($first . '/missing.tsv') & 0777) === 0600, 'Report must be private');
     check(str_contains(file_get_contents($first . '/context.txt'), 'test-instance'), 'Instance provenance missing');
     $test->run('cna daily'); $reports[] = $daily = report($test);
     check(tsv($daily . '/summary.tsv')[2] === ['2026-07-17', '1', '0', '1'], 'Daily breakdown incorrect');
     $test->run('cna unsupported'); check(str_contains($test->output, 'Usage:'), 'Invalid arguments accepted');
     symlink('491', 'upload/link');
+    $connections = $test->connections;
     $test->run(); check(str_contains($test->output, 'symbolic link') && !str_contains($test->output, 'Reports:'), 'Incomplete scan reported success');
+    check($test->connections === $connections, 'Connection should only open after successful inventory');
     unlink('upload/link');
     mkdir('upload/unreadable', 0000);
     if (!is_readable('upload/unreadable')) {
