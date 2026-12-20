@@ -1,5 +1,41 @@
 # patstools_pub
 
+## Package provenance search
+
+Inside sugarutils, `su <text>` searches all three sources in the current Sugar
+instance. `suz <text>` is a compatibility alias for the same search.
+
+```text
+su custom/Extension/application/Ext/Language/.Complaints_3.5.php
+su .Complaints_3.5.php
+```
+
+Searches are case-insensitive literal substrings, including spaces and hidden
+filenames. There is no automatic basename fallback or regex/wildcard expansion.
+An empty command prompts for the search text.
+
+- Loose `upgrades/module/*-manifest.php` files: matching text and line numbers.
+- `upgrade_history`: safely decoded manifests, package name/filename, record ID,
+  version and modification date. Deleted rows are included and clearly flagged;
+  deleted history does not prove that installed files were removed.
+- `upgrades/module/*.zip`: complete matching archive entry names and matching
+  lines from manifest.php or *-manifest.php entries, including nested manifests.
+
+Hidden manifest files and ZIPs in that folder are also included. Every source is
+searched even after a match. Manifest PHP is never executed; serialized history
+is decoded with object instantiation disabled. ZIPs are not extracted to disk.
+ZIP manifest text is limited to 2 MiB per entry; oversized/unreadable manifests,
+broken ZIPs and database errors are reported rather than treated as clean scans.
+Ordinary file contents within ZIPs are not searched. Requires the existing
+`unzip` command. The older `sp` workflow is unchanged.
+
+A directory-copy mapping may not contain the complete installed path. Try a
+filename-only search yourself when needed. Matches establish possible package
+provenance, not equality with the currently installed file.
+
+Tests: `php tests/UnifiedPackageSearchTest.php`, `php tests/ZipSearchTest.php`,
+and `php tests/UpgradeHistoryTest.php`.
+
 ## Note attachment reconciliation
 
 Run `cna` inside sugarutils for a monthly comparison of active Notes with local

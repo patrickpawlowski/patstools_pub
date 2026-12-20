@@ -33,7 +33,7 @@
 class sugarutils {
 
     // Update this literal whenever this script changes; do not derive it from filemtime.
-    const BUILD_TIMESTAMP = '2026-12-18 13:14:22 UTC';
+    const BUILD_TIMESTAMP = '2026-12-20 22:41:18 UTC';
 
     private $Menu = "sc = Search Custom Folder\nsu = Search Upgrades\nsd = StartDiscovery\ngm = Generate Message\nlu = List Users\nflf = Find Large Files\nq = Quit";
     private $Defaults = array("Recipients", "AccountName", "InstanceNames", "Issues", "Files", "LinkToHelpArticle", "PackageDate", "PackageName", "PackageAuthor", "PackageManifestDetails", "Sender");
@@ -370,8 +370,8 @@ class sugarutils {
             'sc' => array('label' => 'Search custom Folder', 'method' => 'searchCustomFolder', 'section' => 'Search'),
             'sdl' => array('label' => 'Search Dropdown List', 'method' => 'searchDropdownLists', 'section' => 'Search'),
             'sp' => array('label' => 'Search Package Source', 'method' => 'searchPackageSource', 'section' => 'Search'),
-            'su' => array('label' => 'Search upgrades/module Folder', 'method' => 'searchUpgradesFolder', 'section' => 'Search'),
-            'suz' => array('label' => 'Search upgrades/module Folder zips', 'method' => 'searchPackagesForString', 'section' => 'Search'),
+            'su' => array('label' => 'Search package manifests, ZIPs and history', 'method' => 'searchAllPackageSources', 'section' => 'Search'),
+            'suz' => array('label' => 'Alias for su', 'method' => 'searchAllPackageSources', 'section' => 'Search', 'hidden' => true),
             'sm' => array('label' => 'Search Manifests', 'method' => 'searchManifests', 'section' => 'Search'),
             'fa' => array('label' => 'Scan for Font Awesome uses', 'method' => 'scanForFontAwesomeIcons', 'section' => 'Search'),
 
@@ -410,6 +410,7 @@ class sugarutils {
             'gm' => array('label' => 'Generate Message', 'method' => 'generateMessage', 'section' => 'Message / Workflow Helpers'),
             'flf' => array('label' => 'Find Large Files', 'method' => 'findLargeFiles', 'section' => 'File / Package Helpers'),
             'cu' => array('label' => 'Check Uploads', 'method' => 'checkUploads', 'section' => 'File / Package Helpers'),
+            'uvm' => array('label' => 'Measure uploads for post-import comparison', 'method' => 'measureUploads', 'section' => 'File / Package Helpers'),
             'cna' => array('label' => 'Check Note attachments (cna daily for daily counts)', 'method' => 'checkNoteAttachments', 'section' => 'File / Package Helpers'),
             'untar' => array('label' => 'Extract documents archive and record time', 'method' => 'extractDocumentsArchive', 'section' => 'File / Package Helpers'),
             'ps' => array('label' => 'Package Scan', 'method' => 'packageScan', 'section' => 'File / Package Helpers'),
@@ -1450,9 +1451,8 @@ ORDER BY data_length + index_length DESC, table_name";
             return $Matches;
         }
 
-        $SQL = "SELECT id, name, version, filename, date_modified, manifest
+        $SQL = "SELECT id, name, version, filename, date_modified, deleted, manifest
                   FROM upgrade_history
-                 WHERE deleted = 0
                  ORDER BY date_modified DESC";
         foreach ($this->PDO->query($SQL, PDO::FETCH_ASSOC) as $Row) {
             $EncodedManifest = (string) ($Row['manifest'] ?? '');
@@ -1462,8 +1462,11 @@ ORDER BY data_length + index_length DESC, table_name";
             }
 
             $ManifestData = @unserialize($DecodedManifest, array('allowed_classes' => false));
+            if ($EncodedManifest !== '' && !is_array($ManifestData)) {
+                $this->echoc("History {$Row['id']}: malformed or unsupported manifest; searching decoded/raw text only.\n", 'yellow');
+            }
             $SearchableManifest = is_array($ManifestData)
-                ? (string) json_encode($ManifestData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)
+                ? (string) json_encode($ManifestData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)
                 : $DecodedManifest;
             $Searchable = implode("\n", array(
                 (string) ($Row['name'] ?? ''),
@@ -1475,6 +1478,7 @@ ORDER BY data_length + index_length DESC, table_name";
             }
 
             $Row['DecodedManifest'] = $SearchableManifest;
+            $Row['MatchingLines'] = $this->packageMatchingLines($SearchableManifest, $SearchString);
             $Matches[] = $Row;
         }
 
@@ -1486,11 +1490,17 @@ ORDER BY data_length + index_length DESC, table_name";
             $Name = trim((string) ($Match['name'] ?? '')) ?: 'Unnamed package';
             $Version = trim((string) ($Match['version'] ?? ''));
             $this->echoc("{$Name}" . ($Version !== '' ? " v{$Version}" : '') . "\n", 'data');
+            $this->echoc('History ID: ' . ($Match['id'] ?? '') . ' | Modified: ' . ($Match['date_modified'] ?? '') . "\n", 'label');
+            if (!empty($Match['deleted'])) {
+                $this->echoc("[DELETED HISTORY RECORD] This does not prove the installed files were removed.\n", 'yellow');
+            }
             if (!empty($Match['filename'])) {
                 $this->echoc("FILE: {$Match['filename']}\n", 'command');
             }
-            $this->echoc("MANIFEST:\n", 'label');
-            $this->echoc(rtrim((string) ($Match['DecodedManifest'] ?? '')) . "\n", 'data');
+            $this->echoc("Matching manifest lines (or package name/filename above):\n", 'label');
+            foreach ($Match['MatchingLines'] ?? array() as $Line) {
+                $this->echoc($Line . "\n", 'data');
+            }
         }
     }
     private function checkForEnumFieldsMissingList($Command) {
@@ -1626,7 +1636,7 @@ ORDER BY data_length + index_length DESC, table_name";
         $this->ShowMenu = false;
     }
 
-    private function findZipEntryMatches(string $SearchString, bool $Verbose = false): array {
+    private function findZipEntryMatches(string $SearchString, bool $Verbose = false, bool $SearchManifests = false): array {
         $Matches = array();
         if ($SearchString === '' || !is_dir('upgrades/module')) {
             if ($Verbose) {
@@ -1636,6 +1646,7 @@ ORDER BY data_length + index_length DESC, table_name";
         }
 
         $ZipFiles = glob('upgrades/module/*.zip') ?: array();
+        $ZipFiles = array_unique(array_merge($ZipFiles, glob('upgrades/module/.*.zip') ?: array()));
         sort($ZipFiles, SORT_NATURAL | SORT_FLAG_CASE);
         $Scanned = 0;
         $Failed = 0;
@@ -1665,6 +1676,15 @@ ORDER BY data_length + index_length DESC, table_name";
                     $Matches[] = array('Archive' => $ZipFile, 'Entry' => $Entry);
                     $ArchiveMatches++;
                 }
+                if ($SearchManifests && preg_match('/(^|\/)([^\/]*-)?manifest\.php$/i', $Entry)) {
+                    $Text = $this->readZipManifest($ZipFile, $Entry);
+                    if ($Text !== null) {
+                        foreach ($this->packageMatchingLines($Text, $SearchString) as $Line) {
+                            $Matches[] = array('Archive' => $ZipFile, 'Entry' => $Entry . ' [manifest text] ' . $Line);
+                            $ArchiveMatches++;
+                        }
+                    }
+                }
             }
             if ($Verbose) {
                 $this->echoc('  Entries searched: ' . count($Entries) . "; matches: {$ArchiveMatches}\n", 'data');
@@ -1675,6 +1695,24 @@ ORDER BY data_length + index_length DESC, table_name";
         }
 
         return $Matches;
+    }
+
+    private function readZipManifest(string $Archive, string $Entry): ?string {
+        // unzip treats entry arguments as patterns even when shell-quoted.
+        $Pattern = strtr($Entry, array('\\' => '\\\\', '[' => '\\[', ']' => '\\]', '*' => '\\*', '?' => '\\?'));
+        $Pipe = @popen('unzip -p ' . escapeshellarg($Archive) . ' ' . escapeshellarg($Pattern) . ' 2>/dev/null', 'r');
+        if ($Pipe === false) {
+            $this->echoc("Cannot read ZIP manifest: {$Archive}: {$Entry}\n", 'red');
+            return null;
+        }
+        $Limit = 2 * 1024 * 1024;
+        $Text = stream_get_contents($Pipe, $Limit + 1);
+        $Status = pclose($Pipe);
+        if ($Text === false || strlen($Text) > $Limit || $Status !== 0) {
+            $this->echoc("ZIP manifest unreadable or exceeds 2 MiB; not searched: {$Archive}: {$Entry}\n", 'yellow');
+            return null;
+        }
+        return $Text;
     }
 
     private function displayZipEntryMatches(array $Matches): void {
@@ -1918,6 +1956,44 @@ WHERE parent_id IS NOT NULL
         $this->echoc($Cmd . PHP_EOL, 'command');
         system($Cmd);
         $this->ShowMenu = false;
+    }
+
+    private function measureUploads() {
+        $this->ShowMenu = false;
+        $this->echoc("Measuring regular files and content bytes. Keep uploads/restores idle. This is not a content-integrity check.\n", 'label');
+        try {
+            $measurement = self::uploadMeasurement((string) ($this->SugarConfig['upload_dir'] ?? 'upload'));
+            $this->echoc(json_encode($measurement, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n", 'data');
+            $this->echoc(sprintf("%s files | %.3f GB | %s bytes\n", number_format($measurement['FileCount']), $measurement['Bytes'] / 1000000000, number_format($measurement['Bytes'])), 'data');
+        } catch (Throwable $error) {
+            $this->echoc('Upload measurement unavailable: ' . $error->getMessage() . "\n", 'red');
+        }
+    }
+
+    private static function uploadMeasurement(string $path): array {
+        if (strpos($path, '://') !== false || is_link($path)) throw new RuntimeException('A local, non-symlink upload folder is required.');
+        $root = realpath($path);
+        if ($root === false || !is_dir($root)) throw new RuntimeException('Upload directory is absent; baseline unavailable.');
+        $pending = [$root]; $count = 0; $bytes = 0;
+        while ($pending) {
+            $dir = array_pop($pending);
+            $handle = @opendir($dir);
+            if ($handle === false) throw new RuntimeException('Cannot read upload directory: ' . $dir);
+            try {
+                while (($name = readdir($handle)) !== false) {
+                    if ($name === '.' || $name === '..') continue;
+                    $file = $dir . '/' . $name;
+                    $stat = @lstat($file);
+                    if ($stat === false) throw new RuntimeException('Cannot inspect upload entry: ' . $file);
+                    $type = $stat['mode'] & 0170000;
+                    if ($type === 0040000) $pending[] = $file;
+                    elseif ($type === 0100000) { $count++; $bytes += $stat['size']; }
+                    else throw new RuntimeException('Non-regular upload entry (including symlinks): ' . $file);
+                }
+            } finally { closedir($handle); }
+        }
+        return ['FileCount' => $count, 'Bytes' => $bytes, 'SourcePath' => $root,
+            'RecordedAt' => gmdate('c'), 'Method' => 'regular-file-content-bytes-v1', 'Coverage' => 'local-only'];
     }
 
     private function checkUploads() {
@@ -3314,6 +3390,69 @@ WHERE parent_id IS NOT NULL
             }
             $Suffix = $Details ? ' (' . implode(', ', $Details) . ')' : '';
             $this->echoc($File . $Suffix . "\n", 'command');
+        }
+    }
+
+    private function packageMatchingLines(string $Text, string $Search): array {
+        $Matches = array();
+        if ($Search === '') return $Matches;
+        foreach (preg_split('/\r\n|\n|\r/', $Text) as $Index => $Line) {
+            if (stripos($Line, $Search) !== false) {
+                $Matches[] = ($Index + 1) . ': ' . $Line;
+            }
+        }
+        return $Matches;
+    }
+
+    private function searchAllPackageSources($Command) {
+        $Search = $this->getCommandArgument($Command);
+        if ($Search === '') $Search = trim($this->ask('File path or filename to locate: '));
+        $this->ShowMenu = false;
+        if ($Search === '') {
+            $this->echoc("Empty search term; search not run.\n", 'yellow');
+            return;
+        }
+        $this->echoc("Package search: case-insensitive literal substring; no automatic filename fallback.\n", 'label');
+        $this->echoc('Search term: ' . json_encode($Search, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . "\n", 'data');
+        $this->echoc('Working directory: ' . getcwd() . "\n", 'data');
+        $Hits = 0;
+        $this->echoc("[Loose manifests: upgrades/module/*-manifest.php]\n", 'label');
+        $Files = glob('upgrades/module/*-manifest.php') ?: array();
+        // glob normally omits dotfiles; hidden manifests are evidence too.
+        $Files = array_unique(array_merge($Files, glob('upgrades/module/.*-manifest.php') ?: array()));
+        sort($Files);
+        foreach ($Files as $File) {
+            $Text = @file_get_contents($File);
+            if ($Text === false) {
+                $this->echoc("Cannot read manifest: {$File}\n", 'red');
+                continue;
+            }
+            $Lines = $this->packageMatchingLines($Text, $Search);
+            if ($Lines) {
+                $Hits++;
+                $this->echoc($File . "\n", 'command');
+                foreach ($Lines as $Line) $this->echoc($Line . "\n", 'data');
+            }
+        }
+        $this->echoc(count($Files) . " loose manifest files examined.\n", 'label');
+
+        $this->echoc("[Upgrade history: includes deleted records]\n", 'label');
+        try {
+            $Matches = $this->findManifestMatches($Search);
+            $Hits += count($Matches);
+            $this->displayManifestMatches($Matches);
+            $this->echoc(count($Matches) . " matching history records.\n", 'label');
+        } catch (Throwable $Error) {
+            $this->echoc("Upgrade history search failed; continuing with ZIPs. Database connection/read permissions may be unavailable.\n", 'red');
+        }
+
+        $this->echoc("[ZIP entry names and manifest text]\n", 'label');
+        $Matches = $this->findZipEntryMatches($Search, true, true);
+        $Hits += count($Matches);
+        $this->displayZipEntryMatches($Matches);
+        $this->echoc("Search complete: {$Hits} matching evidence items. Candidates are not proof of current file contents.\n", 'label');
+        if (!$Hits) {
+            $this->echoc("No matches returned. Review any scan errors above. Try searching by filename only.\n", 'yellow');
         }
     }
 
