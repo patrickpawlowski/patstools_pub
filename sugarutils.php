@@ -33,7 +33,7 @@
 class sugarutils {
 
     // Update this literal whenever this script changes; do not derive it from filemtime.
-    const BUILD_TIMESTAMP = '2026-12-20 22:41:18 UTC';
+    const BUILD_TIMESTAMP = '2026-12-20 22:56:39 UTC';
 
     private $Menu = "sc = Search Custom Folder\nsu = Search Upgrades\nsd = StartDiscovery\ngm = Generate Message\nlu = List Users\nflf = Find Large Files\nq = Quit";
     private $Defaults = array("Recipients", "AccountName", "InstanceNames", "Issues", "Files", "LinkToHelpArticle", "PackageDate", "PackageName", "PackageAuthor", "PackageManifestDetails", "Sender");
@@ -1651,6 +1651,7 @@ ORDER BY data_length + index_length DESC, table_name";
         $Scanned = 0;
         $Failed = 0;
         $EntryCount = 0;
+        $LastProgress = microtime(true);
         if ($Verbose) {
             $this->echoc('Archives found (upgrades/module/*.zip, non-recursive): ' . count($ZipFiles) . PHP_EOL, 'label');
         }
@@ -1658,9 +1659,10 @@ ORDER BY data_length + index_length DESC, table_name";
             $Entries = array();
             $ReturnCode = 0;
             $ListCommand = 'unzip -Z1 ' . escapeshellarg($ZipFile);
-            if ($Verbose) {
-                $this->echoc('[' . ($Index + 1) . '/' . count($ZipFiles) . '] ' . $ZipFile . PHP_EOL, 'label');
-                $this->echoc('Command: ' . $ListCommand . PHP_EOL, 'command');
+            if ($Verbose && $Index > 0 && ($Index % 50 === 0 || microtime(true) - $LastProgress >= 5)) {
+                $this->echoc('ZIP progress: ' . $Index . '/' . count($ZipFiles)
+                    . ' processed; ' . count($Matches) . " matches; {$Failed} failed . . .\n", 'label');
+                $LastProgress = microtime(true);
             }
             exec($ListCommand . ' 2>&1', $Entries, $ReturnCode);
             if ($ReturnCode !== 0) {
@@ -1670,24 +1672,18 @@ ORDER BY data_length + index_length DESC, table_name";
             }
             $Scanned++;
             $EntryCount += count($Entries);
-            $ArchiveMatches = 0;
             foreach ($Entries as $Entry) {
                 if (stripos($Entry, $SearchString) !== false) {
                     $Matches[] = array('Archive' => $ZipFile, 'Entry' => $Entry);
-                    $ArchiveMatches++;
                 }
                 if ($SearchManifests && preg_match('/(^|\/)([^\/]*-)?manifest\.php$/i', $Entry)) {
                     $Text = $this->readZipManifest($ZipFile, $Entry);
                     if ($Text !== null) {
                         foreach ($this->packageMatchingLines($Text, $SearchString) as $Line) {
                             $Matches[] = array('Archive' => $ZipFile, 'Entry' => $Entry . ' [manifest text] ' . $Line);
-                            $ArchiveMatches++;
                         }
                     }
                 }
-            }
-            if ($Verbose) {
-                $this->echoc('  Entries searched: ' . count($Entries) . "; matches: {$ArchiveMatches}\n", 'data');
             }
         }
         if ($Verbose) {

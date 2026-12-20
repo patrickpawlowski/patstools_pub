@@ -40,15 +40,23 @@ try {
     file_put_contents('upgrades/module/broken.zip', 'not a ZIP');
     $scan->run("suz customer's file [0].php");
     foreach (['Search term: "customer\'s file [0].php"', 'Working directory: ' . getcwd(),
-        $archive . ': ' . $entry, 'Command: unzip -Z1', 'Entries searched: 1; matches: 1',
+        $archive . ': ' . $entry,
         'Could not list upgrades/module/broken.zip', '1 archives searched, 1 failed, 1 entries, 1 matches'] as $expected) {
         check(str_contains($scan->output, $expected), 'Missing output: ' . $expected);
     }
+    check(!str_contains($scan->output, 'Command: unzip'), 'Per-archive command noise remains.');
+    check(!str_contains($scan->output, 'Entries searched:'), 'Per-archive statistics noise remains.');
     $scan->run('suz content-only-needle');
     check(str_contains($scan->output, '1 entries, 0 matches'), 'Search unexpectedly matched contents.');
     $scan->run('suz 0');
     check(str_contains($scan->output, $archive . ': ' . $entry), 'Literal zero was lost.');
     check(is_file($entry) && is_file($archive), 'Search modified input files.');
+    for ($i = 0; $i < 50; $i++) {
+        copy($archive, 'upgrades/module/fixture-' . $i . '.zip');
+    }
+    $scan->run('suz absent');
+    check(str_contains($scan->output, 'ZIP progress: 50/52 processed; 0 matches; 1 failed . . .'), 'Periodic progress missing.');
+    check(str_contains($scan->output, '51 archives searched, 1 failed, 51 entries, 0 matches'), 'Final summary missing.');
     echo "ZIP search tests passed.\n";
 } finally {
     chdir($cwd);

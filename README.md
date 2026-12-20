@@ -28,6 +28,9 @@ ZIP manifest text is limited to 2 MiB per entry; oversized/unreadable manifests,
 broken ZIPs and database errors are reported rather than treated as clean scans.
 Ordinary file contents within ZIPs are not searched. Requires the existing
 `unzip` command. The older `sp` workflow is unchanged.
+ZIP output shows the starting archive count, compact progress every 50 archives
+or approximately five seconds between archives, warnings, matches and the final
+summary. It does not print each listing command or per-archive statistics.
 
 A directory-copy mapping may not contain the complete installed path. Try a
 filename-only search yourself when needed. Matches establish possible package
